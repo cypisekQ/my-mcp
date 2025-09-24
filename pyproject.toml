@@ -1,0 +1,17 @@
+[project]
+name = "my-mcp"
+version = "0.1.0"
+description = "A MCP server project"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [ "mcp>=1.14.1",]
+[[project.authors]]
+name = "Lukasz"
+email = "lukikowalczyk7@gmail.com"
+
+[build-system]
+requires = [ "uv_build>=0.8.22,<0.9.0",]
+build-backend = "uv_build"
+
+[project.scripts]
+my-mcp = "my_mcp:main"
