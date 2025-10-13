@@ -1,20 +1,28 @@
-# Use Python 3.11 slim image
-FROM python:3.11-slim
+# Użyj obrazu z już zainstalowanym UV
+FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim
 
-# Set working directory
 WORKDIR /app
 
-# Install uv
-RUN pip install uv
+# Skopiuj pliki konfiguracyjne
+COPY pyproject.toml .
+COPY uv.lock* ./
+COPY README.md .
 
-# Copy project files
-COPY . .
+# Skopiuj kod źródłowy
+COPY src ./src
 
-# Install dependencies
-RUN uv sync --frozen
+# Stwórz folder data (zostanie użyty przez aplikację)
+RUN mkdir -p data
 
-# Set environment variables
+# Zainstaluj zależności
+RUN uv sync --frozen --no-cache
+
+# Expose port
+EXPOSE 8080
+
+# Ustaw zmienne środowiskowe
 ENV PYTHONUNBUFFERED=1
 
-# Run the MCP server (keep it running for demo)
-CMD ["sleep", "infinity"]
+# Uruchom serwer
+CMD ["uv", "run", "src/my_mcp/server.py"]
+

@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "A MCP server project"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = [ "mcp>=1.14.1",]
+dependencies = [
+ "alchemy>=20.5",
+ "alembic>=1.16.5",
+ "mcp>=1.14.1",
+ "sqlalchemy>=2.0.43",
+]
 [[project.authors]]
 name = "Lukasz"
 email = "lukikowalczyk7@gmail.com"

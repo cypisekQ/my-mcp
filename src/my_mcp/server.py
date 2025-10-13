@@ -1,164 +1,78 @@
-import asyncio
+from __future__ import annotations
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timedelta
+from mcp.server.fastmcp import FastMCP
 
-from mcp.server.models import InitializationOptions
-import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from pydantic import AnyUrl
-import mcp.server.stdio
+from my_mcp.db.session import SessionLocal
+from my_mcp.db.models import WeatherReading, Location
 
-# Store notes as a simple key-value dict to demonstrate state management
-notes: dict[str, str] = {}
+mcp = FastMCP(name="DataTools", host="0.0.0.0", port=8080)
 
-server = Server("my-mcp")
+# ---------- TOOLS ----------
 
-@server.list_resources()
-async def handle_list_resources() -> list[types.Resource]:
-    """
-    List available note resources.
-    Each note is exposed as a resource with a custom note:// URI scheme.
-    """
-    return [
-        types.Resource(
-            uri=AnyUrl(f"note://internal/{name}"),
-            name=f"Note: {name}",
-            description=f"A simple note named {name}",
-            mimeType="text/plain",
+@mcp.tool()
+def readings_for_city(city: str, hours: int = 6) -> List[Dict[str, Any]]:
+    """Return recent weather readings for `city` over the past `hours` hours."""
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    with SessionLocal() as s:
+        loc = s.query(Location).filter_by(name=city).one_or_none()
+        if not loc:
+            return []
+        q = (s.query(WeatherReading)
+               .filter(WeatherReading.location_id == loc.id,
+                       WeatherReading.observed_at >= cutoff)
+               .order_by(WeatherReading.observed_at.desc()))
+        rows = q.all()
+        return [
+            {
+                "observed_at": r.observed_at.isoformat(),
+                "temperature_c": r.temperature_c,
+                "humidity_pct": r.humidity_pct,
+                "condition": r.condition,
+            } for r in rows
+        ]
+
+@mcp.tool()
+def average_temp(city: str, hours: int = 6) -> Optional[float]:
+    """Average temperature (°C) for `city` for the past `hours` hours."""
+    data = readings_for_city(city=city, hours=hours)
+    temps = [d["temperature_c"] for d in data if d["temperature_c"] is not None]
+    if not temps:
+        return None
+    return sum(temps) / len(temps)
+
+# ---------- RESOURCES ----------
+
+@mcp.resource("weather://latest")
+def latest_weather():
+    """Dynamic resource: latest weather reading across all locations."""
+    with SessionLocal() as s:
+        r = (s.query(WeatherReading)
+               .order_by(WeatherReading.observed_at.desc())
+               .first())
+        if not r:
+            return "No readings yet"
+        return (
+            f"Latest reading: {r.observed_at.isoformat()} "
+            f"temp={r.temperature_c}°C humidity={r.humidity_pct}% "
+            f"loc_id={r.location_id}"
         )
-        for name in notes
-    ]
 
-@server.read_resource()
-async def handle_read_resource(uri: AnyUrl) -> str:
+# ---------- PROMPTS ----------
+
+@mcp.prompt("weather_summary")
+def weather_summary(city: str, hours: int = 6):
     """
-    Read a specific note's content by its URI.
-    The note name is extracted from the URI host component.
+    Summarize weather for the past N hours.
+    Variables:
+      - city: City name found in DB (e.g., 'Kraków')
+      - hours: Lookback window
     """
-    if uri.scheme != "note":
-        raise ValueError(f"Unsupported URI scheme: {uri.scheme}")
+    # Prompt messages shown to the client/LLM
+    return f"Provide a concise summary of the last {hours} hours of weather in {city}. If no readings, say so."
 
-    name = uri.path
-    if name is not None:
-        name = name.lstrip("/")
-        return notes[name]
-    raise ValueError(f"Note not found: {name}")
+def main():
+    mcp.run("sse")
 
-@server.list_prompts()
-async def handle_list_prompts() -> list[types.Prompt]:
-    """
-    List available prompts.
-    Each prompt can have optional arguments to customize its behavior.
-    """
-    return [
-        types.Prompt(
-            name="summarize-notes",
-            description="Creates a summary of all notes",
-            arguments=[
-                types.PromptArgument(
-                    name="style",
-                    description="Style of the summary (brief/detailed)",
-                    required=False,
-                )
-            ],
-        )
-    ]
-
-@server.get_prompt()
-async def handle_get_prompt(
-    name: str, arguments: dict[str, str] | None
-) -> types.GetPromptResult:
-    """
-    Generate a prompt by combining arguments with server state.
-    The prompt includes all current notes and can be customized via arguments.
-    """
-    if name != "summarize-notes":
-        raise ValueError(f"Unknown prompt: {name}")
-
-    style = (arguments or {}).get("style", "brief")
-    detail_prompt = " Give extensive details." if style == "detailed" else ""
-
-    return types.GetPromptResult(
-        description="Summarize the current notes",
-        messages=[
-            types.PromptMessage(
-                role="user",
-                content=types.TextContent(
-                    type="text",
-                    text=f"Here are the current notes to summarize:{detail_prompt}\n\n"
-                    + "\n".join(
-                        f"- {name}: {content}"
-                        for name, content in notes.items()
-                    ),
-                ),
-            )
-        ],
-    )
-
-@server.list_tools()
-async def handle_list_tools() -> list[types.Tool]:
-    """
-    List available tools.
-    Each tool specifies its arguments using JSON Schema validation.
-    """
-    return [
-        types.Tool(
-            name="add-note",
-            description="Add a new note",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "content": {"type": "string"},
-                },
-                "required": ["name", "content"],
-            },
-        )
-    ]
-
-@server.call_tool()
-async def handle_call_tool(
-    name: str, arguments: dict | None
-) -> list[types.TextContent | types.ImageContent | types.EmbeddedResource]:
-    """
-    Handle tool execution requests.
-    Tools can modify server state and notify clients of changes.
-    """
-    if name != "add-note":
-        raise ValueError(f"Unknown tool: {name}")
-
-    if not arguments:
-        raise ValueError("Missing arguments")
-
-    note_name = arguments.get("name")
-    content = arguments.get("content")
-
-    if not note_name or not content:
-        raise ValueError("Missing name or content")
-
-    # Update server state
-    notes[note_name] = content
-
-    # Notify clients that resources have changed
-    await server.request_context.session.send_resource_list_changed()
-
-    return [
-        types.TextContent(
-            type="text",
-            text=f"Added note '{note_name}' with content: {content}",
-        )
-    ]
-
-async def main():
-    # Run the server using stdin/stdout streams
-    async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
-                server_name="my-mcp",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+if __name__ == "__main__":
+    main()
